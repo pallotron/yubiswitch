@@ -23,12 +23,92 @@
 #import "AboutWindowController.h"
 #import <ShortcutRecorder/ShortcutRecorder.h>
 
+static NSImage *StatusIconTransitionFrame(NSImage *enabledIcon, NSImage *blockedIcon, CGFloat progress) {
+    NSSize size = enabledIcon.size;
+    NSImage *frame = [NSImage imageWithSize:size flipped:YES drawingHandler:^BOOL(NSRect bounds) {
+        // Match the slash direction in the artwork (39° from vertical).
+        CGFloat angle = 39 * M_PI / 180;
+        CGFloat dx = sin(angle);
+        CGFloat dy = cos(angle);
+        CGFloat distance = (progress - 0.5) * size.width * 0.8;
+        CGFloat reach = size.width + size.height;
+        NSPoint (^point)(CGFloat, CGFloat) = ^NSPoint(CGFloat along, CGFloat across) {
+            return NSMakePoint(NSMidX(bounds) + along * dx + across * dy,
+                               NSMidY(bounds) + along * dy - across * dx);
+        };
+        NSBezierPath *revealed = [NSBezierPath bezierPath];
+        [revealed moveToPoint:point(distance, -reach)];
+        [revealed lineToPoint:point(distance, reach)];
+        [revealed lineToPoint:point(-reach, reach)];
+        [revealed lineToPoint:point(-reach, -reach)];
+        [revealed closePath];
+
+        [NSGraphicsContext saveGraphicsState];
+        [enabledIcon drawInRect:bounds fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+                       fraction:1 respectFlipped:YES hints:nil];
+        [revealed addClip];
+        CGContextClearRect(NSGraphicsContext.currentContext.CGContext, NSRectToCGRect(bounds));
+        [blockedIcon drawInRect:bounds fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+                       fraction:1 respectFlipped:YES hints:nil];
+        [NSGraphicsContext restoreGraphicsState];
+        return YES;
+    }];
+    frame.template = YES;
+    return frame;
+}
+
 // This is the main class, responsible for the status bar icon and general
 // application behavior
 
-@implementation AppDelegate
+@implementation AppDelegate {
+    NSTimer *_statusIconTimer;
+    CGFloat _statusIconProgress;
+}
 @synthesize window;
 @synthesize controller;
+
+- (void)updateStatusIconEnabled:(BOOL)enabled animated:(BOOL)animated {
+    NSStatusBarButton *button = statusItem.button;
+    NSString *description = enabled ? @"YubiKey enabled" : @"YubiKey disabled";
+    button.toolTip = description;
+    [button setAccessibilityLabel:description];
+
+    [_statusIconTimer invalidate];
+    _statusIconTimer = nil;
+    NSImage *enabledIcon = [NSImage imageNamed:@"YubikeyEnabled"];
+    NSImage *blockedIcon = [NSImage imageNamed:@"YubikeyDisabled"];
+    NSImage *destination = enabled ? enabledIcon : blockedIcon;
+    CGFloat target = enabled ? 0 : 1;
+    CGFloat start = _statusIconProgress;
+    NSTimeInterval duration = 0.18 * fabs(target - start);
+    if (!animated || duration == 0 || NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        _statusIconProgress = target;
+        button.image = destination;
+        return;
+    }
+
+    NSTimeInterval began = NSProcessInfo.processInfo.systemUptime;
+    __weak AppDelegate *weakSelf = self;
+    _statusIconTimer = [NSTimer timerWithTimeInterval:1.0 / 60 repeats:YES block:^(NSTimer *timer) {
+        AppDelegate *delegate = weakSelf;
+        if (!delegate) {
+            [timer invalidate];
+            return;
+        }
+        CGFloat fraction = MIN(1, (NSProcessInfo.processInfo.systemUptime - began) / duration);
+        if (fraction == 1) {
+            delegate->_statusIconProgress = target;
+            button.image = destination;
+            [timer invalidate];
+            delegate->_statusIconTimer = nil;
+            return;
+        }
+        CGFloat eased = fraction * fraction * (3 - 2 * fraction);
+        delegate->_statusIconProgress = start + (target - start) * eased;
+        button.image = StatusIconTransitionFrame(enabledIcon, blockedIcon, delegate->_statusIconProgress);
+    }];
+    [NSRunLoop.mainRunLoop addTimer:_statusIconTimer forMode:NSRunLoopCommonModes];
+}
 
 - (id)init {
     self = [super init];
@@ -59,8 +139,7 @@
     if (yk != NULL) {
         if (isEnabled && [yk state]) { // inverted this means change
             NSLog(@"noticed change...");
-            [statusItem setToolTip:(@"YubiKey disabled")];
-            [statusItem setImage:[NSImage imageNamed:@"YubikeyDisabled"]];
+            [self updateStatusIconEnabled:NO animated:YES];
             isEnabled = false;
             [[statusMenu itemAtIndex:0] setState:0];
             [self notify:@"YubiKey disabled"];
@@ -85,8 +164,7 @@
                   statusItemWithLength:NSVariableStatusItemLength];
     [statusItem setMenu:statusMenu];
     [statusItem setHighlightMode:YES];
-    [statusItem.button setImage:[NSImage imageNamed:@"YubikeyDisabled"]];
-    [statusItem.button setToolTip:@"YubiKey disabled"];
+    [self updateStatusIconEnabled:NO animated:NO];
 
     isEnabled = false;
 
@@ -162,8 +240,7 @@
     BOOL res;
     res = [yk disable];
     if (res == TRUE) {
-        [statusItem setToolTip:(@"YubiKey disabled")];
-        [statusItem setImage:[NSImage imageNamed:@"YubikeyDisabled"]];
+        [self updateStatusIconEnabled:NO animated:YES];
         isEnabled = false;
         [[statusMenu itemAtIndex:0] setState:0];
         [self notify:@"YubiKey disabled"];
@@ -181,8 +258,7 @@
         [reDisableTimer invalidate];
         reDisableTimer = nil;
         if (enable == TRUE) {
-            [statusItem setToolTip:(@"YubiKey enabled")];
-            [statusItem setImage:[NSImage imageNamed:@"YubikeyEnabled"]];
+            [self updateStatusIconEnabled:YES animated:YES];
             isEnabled = true;
             [[statusMenu itemAtIndex:0] setState:1];
             [self notify:@"YubiKey enabled"];
@@ -197,8 +273,7 @@
                 reDisableTimer = [self createTimer:(long)[interval integerValue]];
             }
         } else {
-            [statusItem setToolTip:(@"YubiKey disabled")];
-            [statusItem setImage:[NSImage imageNamed:@"YubikeyDisabled"]];
+            [self updateStatusIconEnabled:NO animated:YES];
             isEnabled = false;
             [[statusMenu itemAtIndex:0] setState:0];
             [self notify:@"YubiKey disabled"];
