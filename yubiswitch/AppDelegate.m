@@ -70,7 +70,7 @@ static NSImage *StatusIconTransitionFrame(NSImage *enabledIcon, NSImage *blocked
 - (void)updateStatusIconEnabled:(BOOL)enabled animated:(BOOL)animated {
     NSStatusBarButton *button = statusItem.button;
     NSString *description = enabled ? @"YubiKey enabled" : @"YubiKey disabled";
-    button.toolTip = description;
+    button.toolTip = [description stringByAppendingString:@" — Click to toggle; right-click for menu"];
     [button setAccessibilityLabel:description];
 
     [_statusIconTimer invalidate];
@@ -162,8 +162,15 @@ static NSImage *StatusIconTransitionFrame(NSImage *enabledIcon, NSImage *blocked
 
     statusItem = [[NSStatusBar systemStatusBar]
                   statusItemWithLength:NSVariableStatusItemLength];
-    [statusItem setMenu:statusMenu];
-    [statusItem setHighlightMode:YES];
+    NSStatusBarButton *button = statusItem.button;
+    button.target = self;
+    button.action = @selector(handleStatusButtonClick:);
+    [button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
+    button.accessibilityCustomActions = @[
+        [[NSAccessibilityCustomAction alloc] initWithName:@"Show YubiSwitch Menu"
+                                                  target:self
+                                                selector:@selector(showStatusMenu)]
+    ];
     [self updateStatusIconEnabled:NO animated:NO];
 
     isEnabled = false;
@@ -195,6 +202,30 @@ static NSImage *StatusIconTransitionFrame(NSImage *enabledIcon, NSImage *blocked
     [NSDictionary dictionaryWithContentsOfFile:defaultPrefsFile];
     [controller setInitialValues:defaultPrefs];
     [controller setAppliesImmediately:NO];
+}
+
+- (void)handleStatusButtonClick:(NSStatusBarButton *)button {
+    NSEvent *event = NSApp.currentEvent;
+    if (event && (event.type == NSEventTypeRightMouseUp ||
+                  (event.type == NSEventTypeLeftMouseUp && (event.modifierFlags & NSEventModifierFlagControl)))) {
+        [self showStatusMenu];
+        return;
+    }
+    [self toggle:button];
+}
+
+- (BOOL)showStatusMenu {
+    NSStatusBarButton *button = statusItem.button;
+    if (!button || !statusMenu) {
+        return NO;
+    }
+
+    // Keep the button in its normal template tint while the separate menu tracks.
+    [button highlight:NO];
+    NSRect bounds = button.bounds;
+    CGFloat bottom = button.isFlipped ? NSMaxY(bounds) : NSMinY(bounds);
+    [statusMenu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(bounds), bottom) inView:button];
+    return YES;
 }
 
 - (void)observeValueForKeyPath:(NSString *)aKeyPath
